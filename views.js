@@ -96,6 +96,7 @@ function carCard(car) {
 }
 
 function home({ cars, f, brands, types, stats }) {
+  const chipQuery = (t) => new URLSearchParams(Object.entries({ q: f.q || '', brand: f.brand || '', type: t, max: f.max || '' }).filter(([, v]) => v !== '')).toString();
   const opts = (list, sel) => list.map((v) => `<option value="${esc(v)}"${v === sel ? ' selected' : ''}>${esc(v)}</option>`).join('');
   return `
 <section class="hero">
@@ -132,8 +133,8 @@ function home({ cars, f, brands, types, stats }) {
   </div>
   <form class="filters" method="get" action="/">
     <div class="filter-chips">
-      <a class="chip${!f.type ? ' is-on' : ''}" href="/?q=${encodeURIComponent(f.q)}">الكل</a>
-      ${types.map((t) => `<a class="chip${f.type === t ? ' is-on' : ''}" href="/?type=${encodeURIComponent(t)}&q=${encodeURIComponent(f.q)}">${esc(t)}</a>`).join('')}
+      <a class="chip${!f.type ? ' is-on' : ''}" href="/?${chipQuery('')}">الكل</a>
+      ${types.map((t) => `<a class="chip${f.type === t ? ' is-on' : ''}" href="/?${chipQuery(t)}">${esc(t)}</a>`).join('')}
     </div>
     <div class="filter-row">
       <label>الماركة
