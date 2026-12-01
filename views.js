@@ -58,6 +58,7 @@ function layout({ title, user, body, active = '', csrf = '', flash = '', wide = 
       ${navLink('/', 'المعرض', 'home')}
       ${navLink('/requests/new', 'اطلب عربية', 'request')}
       ${user ? navLink('/account/requests', 'طلباتي', 'mine') : ''}
+      ${user ? navLink('/chat', 'شات العملاء', 'chat') : ''}
       ${user && user.role === 'admin' ? navLink('/admin', 'لوحة الإدارة', 'admin') : ''}
     </nav>
     ${account}
@@ -278,6 +279,30 @@ function thread({ request, messages, viewer, isAdmin }) {
 </section>`;
 }
 
+
+function chatBubble(m, meId) {
+  const mine = Number(m.user_id) === Number(meId);
+  return `<div class="bubble ${mine ? 'bubble-mine' : 'bubble-theirs'}" data-id="${Number(m.id)}">
+      <div class="bubble-head">${esc(m.sender_name)}${Number(m.is_admin) ? ' <span class="pill">المعرض</span>' : ''} · ${dt(m.created_at)}</div>
+      <div class="bubble-body">${esc(m.body).replace(/\n/g, '<br>')}</div>
+    </div>`;
+}
+
+function chatPage({ posts, viewer, isAdmin }) {
+  return `
+<section class="narrow">
+  <h1>شات العملاء</h1>
+  <p class="muted small">محادثة عامة بين العملاء المسجلين. الكل بيشوف الاسم والرسالة بس، مفيش إيميل ولا رقم. خليك محترم.</p>
+  <div class="thread" id="chat-box" data-me="${Number(viewer.id)}" data-last="${posts.length ? Number(posts[posts.length - 1].id) : 0}">${posts.map((m) => chatBubble(m, viewer.id)).join('') || '<p class="muted" id="chat-empty">ابدأ المحادثة.</p>'}</div>
+  <form method="post" action="/chat" class="composer" id="chat-form">
+    <input type="hidden" name="_csrf" value="${esc(viewer.csrf)}">
+    <textarea name="body" rows="2" required maxlength="500" placeholder="اكتب رسالتك…"></textarea>
+    <button class="btn" type="submit">إرسال</button>
+  </form>
+
+</section>`;
+}
+
 function adminShell({ section, body, user, csrf }) {
   const tabs = [
     ['/admin', 'نظرة عامة', 'dash'],
@@ -420,4 +445,4 @@ function errorPage({ code, message }) {
   return `<section class="narrow center"><h1 class="big-code">${code}</h1><p class="muted">${esc(message)}</p><a class="btn" href="/">رجوع للمعرض</a></section>`;
 }
 
-module.exports = { layout, home, carDetail, authPage, newRequest, myRequests, thread, adminShell, adminDash, adminCars, adminRequests, adminUsers, adminLogins, adminOutbox, errorPage, FLASH, esc, price, num, dt };
+module.exports = { layout, home, carDetail, authPage, newRequest, myRequests, thread, chatPage, chatBubble, adminShell, adminDash, adminCars, adminRequests, adminUsers, adminLogins, adminOutbox, errorPage, FLASH, esc, price, num, dt };

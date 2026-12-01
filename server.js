@@ -341,6 +341,39 @@ app.post('/requests/:id/messages', requireUser, loadThread, async (req, res) => 
   res.redirect(`${req.isAdmin ? '/admin/requests' : '/requests'}/${req.request.id}`);
 });
 
+
+/* ---------- customers chat (one shared room) ---------- */
+const chatHits = new Map();
+function chatRateOk(userId) {
+  const t = Date.now();
+  const arr = (chatHits.get(userId) || []).filter((x) => t - x < 60000);
+  if (arr.length >= 12) { chatHits.set(userId, arr); return false; }
+  arr.push(t); chatHits.set(userId, arr);
+  return true;
+}
+const CHAT_SELECT = 'SELECT id, user_id, sender_name, is_admin, body, created_at FROM chat_posts';
+app.get('/chat', requireUser, async (req, res) => {
+  const rows = await db.prepare(`${CHAT_SELECT} ORDER BY id DESC LIMIT 80`).all();
+  res.set('Cache-Control', 'no-store');
+  res.send(V.layout({ title: 'شات العملاء', user: req.user, active: 'chat', body: V.chatPage({ posts: rows.reverse(), viewer: { id: req.user.id, csrf: req.csrf }, isAdmin: req.user.role === 'admin' }) }));
+});
+app.get('/chat/new', requireUser, async (req, res) => {
+  const after = Math.max(0, parseInt(req.query.after, 10) || 0);
+  const rows = await db.prepare(`${CHAT_SELECT} WHERE id > ? ORDER BY id ASC LIMIT 100`).all(after);
+  res.set('Cache-Control', 'no-store');
+  res.json({ html: rows.map((m) => V.chatBubble(m, req.user.id)).join(''), last: rows.length ? Number(rows[rows.length - 1].id) : after });
+});
+app.post('/chat', requireUser, async (req, res) => {
+  const body = String(req.body.body || '').trim().slice(0, 500);
+  const wantsJson = req.get('x-requested-with') === 'fetch';
+  if (!body) return wantsJson ? res.status(400).json({ error: 'empty' }) : res.redirect('/chat');
+  if (!chatRateOk(req.user.id)) return wantsJson ? res.status(429).json({ error: 'slow' }) : res.redirect('/chat');
+  const isAdmin = req.user.role === 'admin';
+  await db.prepare('INSERT INTO chat_posts (user_id,sender_name,is_admin,body,created_at) VALUES (?,?,?,?,?)')
+    .run(req.user.id, isAdmin ? 'فريق المعرض' : req.user.name, isAdmin ? 1 : 0, body, now());
+  return wantsJson ? res.json({ ok: true }) : res.redirect('/chat');
+});
+
 app.get('/account/requests', requireUser, async (req, res) => {
   const requests = await db.prepare(`SELECT r.*, (SELECT COUNT(*) FROM messages m WHERE m.request_id = r.id) AS msg_count
                                FROM requests r WHERE r.user_id = ? ORDER BY r.updated_at DESC`).all(req.user.id);

@@ -67,6 +67,12 @@ CREATE TABLE IF NOT EXISTS mail_outbox (
   text_body TEXT NOT NULL, html_body TEXT NOT NULL,
   status TEXT NOT NULL DEFAULT 'demo', created_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS chat_posts (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  sender_name TEXT NOT NULL, is_admin INTEGER NOT NULL DEFAULT 0,
+  body TEXT NOT NULL, created_at TEXT NOT NULL
+);
 CREATE INDEX IF NOT EXISTS idx_sessions_exp ON sessions(expires_at);
 CREATE INDEX IF NOT EXISTS idx_msg_req ON messages(request_id);
 CREATE INDEX IF NOT EXISTS idx_req_user ON requests(user_id);
@@ -127,6 +133,12 @@ CREATE TABLE IF NOT EXISTS mail_outbox (
   to_addr TEXT NOT NULL, subject TEXT NOT NULL,
   text_body TEXT NOT NULL, html_body TEXT NOT NULL,
   status TEXT NOT NULL DEFAULT 'demo', created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS chat_posts (
+  id SERIAL PRIMARY KEY,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  sender_name TEXT NOT NULL, is_admin INTEGER NOT NULL DEFAULT 0,
+  body TEXT NOT NULL, created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_sessions_exp ON sessions(expires_at);
 CREATE INDEX IF NOT EXISTS idx_msg_req ON messages(request_id);
