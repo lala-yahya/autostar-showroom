@@ -148,13 +148,13 @@ function requireAdmin(req, res, next) {
 
 const carSelect = 'SELECT * FROM cars';
 async function stats() {
-  const one = async (sql, ...a) => Object.values((await db.prepare(sql).get(...a)) || {})[0];
+  const one = async (sql, ...a) => Number(Object.values((await db.prepare(sql).get(...a)) || {})[0] || 0);
   return {
-    cars: one("SELECT COUNT(*) FROM cars WHERE status='available'"),
-    requests: one('SELECT COUNT(*) FROM requests'),
-    customers: one("SELECT COUNT(*) FROM users WHERE role='customer'"),
-    newRequests: one("SELECT COUNT(*) FROM requests WHERE status='new'"),
-    loginsToday: one("SELECT COUNT(*) FROM login_events WHERE ok=1 AND at >= ?", new Date(Date.now() - 86400000).toISOString())
+    cars: await one("SELECT COUNT(*) FROM cars WHERE status='available'"),
+    requests: await one('SELECT COUNT(*) FROM requests'),
+    customers: await one("SELECT COUNT(*) FROM users WHERE role='customer'"),
+    newRequests: await one("SELECT COUNT(*) FROM requests WHERE status='new'"),
+    loginsToday: await one("SELECT COUNT(*) FROM login_events WHERE ok=1 AND at >= ?", new Date(Date.now() - 86400000).toISOString())
   };
 }
 
