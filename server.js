@@ -4,7 +4,7 @@ const multer = require('multer');
 const path = require('node:path');
 const fs = require('node:fs');
 const crypto = require('node:crypto');
-const { db, now } = require('./db');
+const { db, now, ready } = require('./db');
 const { hashPassword, verifyPassword, sha256, randomToken } = require('./auth');
 const { sendMail, OWNER_EMAIL, mailEnabled } = require('./mailer');
 const V = require('./views');
@@ -16,7 +16,7 @@ if (process.env.TRUST_PROXY === '1') app.set('trust proxy', 1);
 app.disable('x-powered-by');
 
 /* ---------- security headers ---------- */
-app.use((req, res, next) => {
+app.use(async (req, res, next) => {
   res.setHeader('Content-Security-Policy',
     "default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; font-src 'self'; " +
     "connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'; object-src 'none'");
@@ -53,7 +53,7 @@ const secureCookies = () => IS_PROD || process.env.COOKIE_SECURE === '1';
 
 /* ---------- sessions + csrf ---------- */
 const SESSION_DAYS = 7;
-function loadSession(req, res, next) {
+async function loadSession(req, res, next) {
   const cookies = parseCookies(req.headers.cookie);
   req.cookies = cookies;
   req.user = null;
@@ -69,7 +69,7 @@ function loadSession(req, res, next) {
 
   if (cookies.sid) {
     const id = sha256(cookies.sid);
-    const row = db.prepare(`SELECT s.id AS sid, s.expires_at, u.id, u.email, u.name, u.phone, u.role
+    const row = await db.prepare(`SELECT s.id AS sid, s.expires_at, u.id, u.email, u.name, u.phone, u.role
                             FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.id = ?`).get(id);
     if (row && new Date(row.expires_at) > new Date()) {
       req.user = { id: row.id, email: row.email, name: row.name, phone: row.phone, role: row.role };
@@ -77,11 +77,11 @@ function loadSession(req, res, next) {
       const daysLeft = (new Date(row.expires_at) - Date.now()) / 86400000;
       if (daysLeft < 3) {
         const exp = new Date(Date.now() + SESSION_DAYS * 86400000).toISOString();
-        db.prepare('UPDATE sessions SET expires_at = ? WHERE id = ?').run(exp, id);
+        await db.prepare('UPDATE sessions SET expires_at = ? WHERE id = ?').run(exp, id);
         setCookie(res, 'sid', cookies.sid, { httpOnly: true, maxAge: SESSION_DAYS * 86400, secure: secureCookies() });
       }
     } else if (row) {
-      db.prepare('DELETE FROM sessions WHERE id = ?').run(id);
+      await db.prepare('DELETE FROM sessions WHERE id = ?').run(id);
       setCookie(res, 'sid', '', { httpOnly: true, maxAge: 0, secure: secureCookies() });
     }
   }
@@ -131,8 +131,8 @@ const uaOf = (req) => String(req.get('user-agent') || '').slice(0, 180);
 const safeNext = (n) => (typeof n === 'string' && n.startsWith('/') && !n.startsWith('//') ? n : null);
 const validEmail = (e) => /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(String(e || ''));
 
-function logLogin({ userId, email, kind, ok, req }) {
-  db.prepare('INSERT INTO login_events (user_id,email,kind,ok,ip,ua,at) VALUES (?,?,?,?,?,?,?)')
+async function logLogin({ userId, email, kind, ok, req }) {
+  await db.prepare('INSERT INTO login_events (user_id,email,kind,ok,ip,ua,at) VALUES (?,?,?,?,?,?,?)')
     .run(userId || null, email, kind, ok ? 1 : 0, clientIp(req), uaOf(req), now());
 }
 
@@ -147,8 +147,8 @@ function requireAdmin(req, res, next) {
 }
 
 const carSelect = 'SELECT * FROM cars';
-function stats() {
-  const one = (sql, ...a) => Object.values(db.prepare(sql).get(...a))[0];
+async function stats() {
+  const one = async (sql, ...a) => Object.values((await db.prepare(sql).get(...a)) || {})[0];
   return {
     cars: one("SELECT COUNT(*) FROM cars WHERE status='available'"),
     requests: one('SELECT COUNT(*) FROM requests'),
@@ -159,7 +159,7 @@ function stats() {
 }
 
 /* ---------- public ---------- */
-app.get('/', (req, res) => {
+app.get('/', async (req, res) => {
   const q = String(req.query.q || '').trim().slice(0, 60);
   const brand = String(req.query.brand || '').trim().slice(0, 40);
   const type = String(req.query.type || '').trim().slice(0, 20);
@@ -172,29 +172,29 @@ app.get('/', (req, res) => {
   if (type) { where.push('type = ?'); args.push(type); }
   if (max > 0) { where.push('price <= ?'); args.push(max); }
 
-  const cars = db.prepare(`${carSelect} WHERE ${where.join(' AND ')} ORDER BY id DESC LIMIT 60`).all(...args);
-  const brands = db.prepare('SELECT DISTINCT brand FROM cars ORDER BY brand').all().map((r) => r.brand);
-  const types = db.prepare('SELECT DISTINCT type FROM cars ORDER BY type').all().map((r) => r.type);
+  const cars = await db.prepare(`${carSelect} WHERE ${where.join(' AND ')} ORDER BY id DESC LIMIT 60`).all(...args);
+  const brands = (await db.prepare('SELECT DISTINCT brand FROM cars ORDER BY brand').all()).map((r) => r.brand);
+  const types = (await db.prepare('SELECT DISTINCT type FROM cars ORDER BY type').all()).map((r) => r.type);
 
   res.send(V.layout({
     title: 'معرض السيارات', user: req.user, active: 'home', flash: flash(req),
-    body: V.home({ cars, f: { q, brand, type, max }, brands, types, stats: stats() })
+    body: V.home({ cars, f: { q, brand, type, max }, brands, types, stats: await stats() })
   }));
 });
 
-app.get('/cars/:id', (req, res, next) => {
-  const car = db.prepare('SELECT * FROM cars WHERE id = ?').get(Number(req.params.id));
+app.get('/cars/:id', async (req, res, next) => {
+  const car = await db.prepare('SELECT * FROM cars WHERE id = ?').get(Number(req.params.id));
   if (!car) return next();
   res.send(V.layout({ title: `${car.brand} ${car.model}`, user: req.user, active: 'home', body: V.carDetail({ car, user: req.user }) }));
 });
 
 /* ---------- auth ---------- */
-app.get('/register', (req, res) => {
+app.get('/register', async (req, res) => {
   if (req.user) return res.redirect('/');
   res.send(V.layout({ title: 'حساب جديد', user: null, body: V.authPage({ mode: 'register', next: safeNext(req.query.next) || '', csrf: req.csrf }) }));
 });
 
-app.post('/register', (req, res) => {
+app.post('/register', async (req, res) => {
   const name = String(req.body.name || '').trim().slice(0, 80);
   const email = String(req.body.email || '').trim().toLowerCase().slice(0, 120);
   const phone = String(req.body.phone || '').trim().slice(0, 20);
@@ -205,13 +205,13 @@ app.post('/register', (req, res) => {
   if (!validEmail(email)) return fail('الإيميل مش صحيح.');
   if (password.length < 8) return fail('كلمة السر لازم ٨ حروف على الأقل.');
 
-  const exists = db.prepare('SELECT id FROM users WHERE email = ?').get(email);
+  const exists = await db.prepare('SELECT id FROM users WHERE email = ?').get(email);
   if (exists) return fail('الإيميل ده مسجل قبل كده. جرّب تدخل.');
 
-  const info = db.prepare('INSERT INTO users (email,name,phone,password_hash,role,created_at) VALUES (?,?,?,?,?,?)')
+  const info = await db.prepare('INSERT INTO users (email,name,phone,password_hash,role,created_at) VALUES (?,?,?,?,?,?)')
     .run(email, name, phone, hashPassword(password), 'customer', now());
   const userId = Number(info.lastInsertRowid);
-  logLogin({ userId, email, kind: 'signup', ok: true, req });
+  await logLogin({ userId, email, kind: 'signup', ok: true, req });
 
   sendMail({
     subject: `حساب جديد على أوتو ستار: ${email}`,
@@ -220,29 +220,29 @@ app.post('/register', (req, res) => {
   }).catch(() => {});
 
   const token = randomToken(32);
-  db.prepare('INSERT INTO sessions (id,user_id,created_at,expires_at,ip,ua) VALUES (?,?,?,?,?,?)')
+  await db.prepare('INSERT INTO sessions (id,user_id,created_at,expires_at,ip,ua) VALUES (?,?,?,?,?,?)')
     .run(sha256(token), userId, now(), new Date(Date.now() + SESSION_DAYS * 86400000).toISOString(), clientIp(req), uaOf(req));
   setCookie(res, 'sid', token, { httpOnly: true, maxAge: SESSION_DAYS * 86400, secure: secureCookies() });
   res.redirect('/?m=signup');
 });
 
-app.get('/login', (req, res) => {
+app.get('/login', async (req, res) => {
   if (req.user) return res.redirect(req.user.role === 'admin' ? '/admin' : '/');
   res.send(V.layout({ title: 'تسجيل الدخول', user: null, body: V.authPage({ mode: 'login', next: safeNext(req.query.next) || '', csrf: req.csrf }) }));
 });
 
-app.post('/login', (req, res) => {
+app.post('/login', async (req, res) => {
   const email = String(req.body.email || '').trim().toLowerCase().slice(0, 120);
   const password = String(req.body.password || '');
   const next = safeNext(req.body.next);
   const ip = clientIp(req);
-  const fail = (msg) => {
-    logLogin({ email, kind: 'login', ok: false, req });
+  const fail = async (msg) => {
+    await logLogin({ email, kind: 'login', ok: false, req });
     res.status(401).send(V.layout({ title: 'تسجيل الدخول', user: null, body: V.authPage({ mode: 'login', error: msg, next: next || '', csrf: req.csrf }) }));
   };
 
   if (tooManyTries(ip)) return fail('محاولات كتير غلط. استنى ربع ساعة وجرّب تاني.');
-  const user = db.prepare('SELECT * FROM users WHERE email = ?').get(email);
+  const user = await db.prepare('SELECT * FROM users WHERE email = ?').get(email);
   if (!user || !verifyPassword(password, user.password_hash)) {
     noteTry(ip);
     return fail('الإيميل أو كلمة السر غلط.');
@@ -250,10 +250,10 @@ app.post('/login', (req, res) => {
 
   attempts.delete(ip);
   const token = randomToken(32);
-  db.prepare('INSERT INTO sessions (id,user_id,created_at,expires_at,ip,ua) VALUES (?,?,?,?,?,?)')
+  await db.prepare('INSERT INTO sessions (id,user_id,created_at,expires_at,ip,ua) VALUES (?,?,?,?,?,?)')
     .run(sha256(token), user.id, now(), new Date(Date.now() + SESSION_DAYS * 86400000).toISOString(), ip, uaOf(req));
   setCookie(res, 'sid', token, { httpOnly: true, maxAge: SESSION_DAYS * 86400, secure: secureCookies() });
-  logLogin({ userId: user.id, email, kind: 'login', ok: true, req });
+  await logLogin({ userId: user.id, email, kind: 'login', ok: true, req });
 
   sendMail({
     subject: `دخول جديد لحسابك: ${email}`,
@@ -264,29 +264,29 @@ app.post('/login', (req, res) => {
   res.redirect(next || (user.role === 'admin' ? '/admin' : '/?m=login'));
 });
 
-app.post('/logout', (req, res) => {
-  if (req.sessionId) db.prepare('DELETE FROM sessions WHERE id = ?').run(req.sessionId);
+app.post('/logout', async (req, res) => {
+  if (req.sessionId) await db.prepare('DELETE FROM sessions WHERE id = ?').run(req.sessionId);
   setCookie(res, 'sid', '', { httpOnly: true, maxAge: 0, secure: secureCookies() });
   res.redirect('/?m=logout');
 });
 
 /* ---------- customer requests (chat) ---------- */
-app.get('/requests/new', requireUser, (req, res) => {
-  const car = req.query.car ? db.prepare('SELECT * FROM cars WHERE id = ?').get(Number(req.query.car)) : null;
+app.get('/requests/new', requireUser, async (req, res) => {
+  const car = req.query.car ? await db.prepare('SELECT * FROM cars WHERE id = ?').get(Number(req.query.car)) : null;
   res.send(V.layout({ title: 'اطلب عربية', user: req.user, active: 'request', body: V.newRequest({ user: req.user, car, csrf: req.csrf }) }));
 });
 
-app.post('/requests', requireUser, (req, res) => {
+app.post('/requests', requireUser, async (req, res) => {
   const subject = String(req.body.subject || '').trim().slice(0, 120);
   const body = String(req.body.body || '').trim().slice(0, 2000);
   const carId = req.body.car_id ? Number(req.body.car_id) : null;
   if (subject.length < 3 || body.length < 5) return res.redirect('/requests/new');
 
   const t = now();
-  const info = db.prepare('INSERT INTO requests (user_id,car_id,subject,status,created_at,updated_at) VALUES (?,?,?,?,?,?)')
+  const info = await db.prepare('INSERT INTO requests (user_id,car_id,subject,status,created_at,updated_at) VALUES (?,?,?,?,?,?)')
     .run(req.user.id, carId, subject, 'new', t, t);
   const reqId = Number(info.lastInsertRowid);
-  db.prepare('INSERT INTO messages (request_id,sender_role,sender_name,body,created_at) VALUES (?,?,?,?,?)')
+  await db.prepare('INSERT INTO messages (request_id,sender_role,sender_name,body,created_at) VALUES (?,?,?,?,?)')
     .run(reqId, 'customer', req.user.name, body, t);
 
   sendMail({
@@ -298,8 +298,8 @@ app.post('/requests', requireUser, (req, res) => {
   res.redirect(`/requests/${reqId}?m=request`);
 });
 
-function loadThread(req, res, next) {
-  const request = db.prepare(`SELECT r.*, u.name AS customer_name, u.email AS customer_email, u.phone AS customer_phone
+async function loadThread(req, res, next) {
+  const request = await db.prepare(`SELECT r.*, u.name AS customer_name, u.email AS customer_email, u.phone AS customer_phone
                               FROM requests r JOIN users u ON u.id = r.user_id WHERE r.id = ?`).get(Number(req.params.id));
   if (!request) return next();
   const isAdmin = req.user && req.user.role === 'admin';
@@ -310,8 +310,8 @@ function loadThread(req, res, next) {
   next();
 }
 
-function threadPage(req, res) {
-  const messages = db.prepare('SELECT * FROM messages WHERE request_id = ? ORDER BY id').all(req.request.id);
+async function threadPage(req, res) {
+  const messages = await db.prepare('SELECT * FROM messages WHERE request_id = ? ORDER BY id').all(req.request.id);
   res.send(V.layout({
     title: `طلب #${req.request.id}`, user: req.user, active: req.isAdmin ? 'admin' : 'mine',
     flash: flash(req), body: V.thread({ request: req.request, messages, viewer: { csrf: req.csrf }, isAdmin: req.isAdmin })
@@ -320,15 +320,15 @@ function threadPage(req, res) {
 app.get('/requests/:id', requireUser, loadThread, threadPage);
 app.get('/admin/requests/:id', requireAdmin, loadThread, threadPage);
 
-app.post('/requests/:id/messages', requireUser, loadThread, (req, res) => {
+app.post('/requests/:id/messages', requireUser, loadThread, async (req, res) => {
   const body = String(req.body.body || '').trim().slice(0, 2000);
   if (body.length < 1) return res.redirect(`/requests/${req.request.id}`);
   if (req.request.status === 'closed' && !req.isAdmin) return res.redirect(`/requests/${req.request.id}`);
   const t = now();
   const role = req.isAdmin ? 'admin' : 'customer';
-  db.prepare('INSERT INTO messages (request_id,sender_role,sender_name,body,created_at) VALUES (?,?,?,?,?)')
+  await db.prepare('INSERT INTO messages (request_id,sender_role,sender_name,body,created_at) VALUES (?,?,?,?,?)')
     .run(req.request.id, role, req.isAdmin ? 'فريق المعرض' : req.user.name, body, t);
-  db.prepare("UPDATE requests SET updated_at = ?, status = CASE WHEN status = 'new' THEN 'open' ELSE status END WHERE id = ?")
+  await db.prepare("UPDATE requests SET updated_at = ?, status = CASE WHEN status = 'new' THEN 'open' ELSE status END WHERE id = ?")
     .run(t, req.request.id);
 
   if (role === 'customer') {
@@ -341,8 +341,8 @@ app.post('/requests/:id/messages', requireUser, loadThread, (req, res) => {
   res.redirect(`${req.isAdmin ? '/admin/requests' : '/requests'}/${req.request.id}`);
 });
 
-app.get('/account/requests', requireUser, (req, res) => {
-  const requests = db.prepare(`SELECT r.*, (SELECT COUNT(*) FROM messages m WHERE m.request_id = r.id) AS msg_count
+app.get('/account/requests', requireUser, async (req, res) => {
+  const requests = await db.prepare(`SELECT r.*, (SELECT COUNT(*) FROM messages m WHERE m.request_id = r.id) AS msg_count
                                FROM requests r WHERE r.user_id = ? ORDER BY r.updated_at DESC`).all(req.user.id);
   res.send(V.layout({ title: 'طلباتي', user: req.user, active: 'mine', flash: flash(req), body: V.myRequests({ requests }) }));
 });
@@ -362,30 +362,30 @@ function sniffImage(buf) {
   return null;
 }
 
-app.get('/admin', requireAdmin, (req, res) => {
-  const latestRequests = db.prepare(`SELECT r.*, u.name AS customer_name FROM requests r JOIN users u ON u.id = r.user_id ORDER BY r.created_at DESC LIMIT 5`).all();
-  const latestLogins = db.prepare('SELECT * FROM login_events ORDER BY id DESC LIMIT 5').all();
+app.get('/admin', requireAdmin, async (req, res) => {
+  const latestRequests = await db.prepare(`SELECT r.*, u.name AS customer_name FROM requests r JOIN users u ON u.id = r.user_id ORDER BY r.created_at DESC LIMIT 5`).all();
+  const latestLogins = await db.prepare('SELECT * FROM login_events ORDER BY id DESC LIMIT 5').all();
   res.send(V.layout({
     title: 'لوحة الإدارة', user: req.user, active: 'admin', wide: true,
-    body: V.adminShell({ section: 'dash', user: req.user, csrf: req.csrf, body: V.adminDash({ stats: stats(), latestRequests, latestLogins, mailEnabled: mailEnabled() }) })
+    body: V.adminShell({ section: 'dash', user: req.user, csrf: req.csrf, body: V.adminDash({ stats: await stats(), latestRequests, latestLogins, mailEnabled: mailEnabled() }) })
   }));
 });
 
-app.get('/admin/cars', requireAdmin, (req, res) => {
-  const cars = db.prepare('SELECT * FROM cars ORDER BY id DESC').all();
+app.get('/admin/cars', requireAdmin, async (req, res) => {
+  const cars = await db.prepare('SELECT * FROM cars ORDER BY id DESC').all();
   res.send(V.layout({
     title: 'إدارة العربيات', user: req.user, active: 'admin', wide: true, flash: flash(req),
     body: V.adminShell({ section: 'cars', user: req.user, csrf: req.csrf, body: V.adminCars({ cars, csrf: req.csrf }) })
   }));
 });
 
-app.post('/admin/cars', requireAdmin, (req, res, next) => {
+app.post('/admin/cars', requireAdmin, async (req, res, next) => {
   upload.single('image')(req, res, (err) => {
     if (err) return res.status(400).send(V.layout({ title: 'صورة مرفوضة', user: req.user, body: V.errorPage({ code: 400, message: 'الصورة كبيرة أو نوعها مش مسموح (JPG/PNG/WebP، أقصى ٣ ميجا).' }) }));
     if (!csrfValid(req)) return denyCsrf(req, res);
     next();
   });
-}, (req, res) => {
+}, async (req, res) => {
   const f = req.body;
   const brand = String(f.brand || '').trim().slice(0, 40);
   const model = String(f.model || '').trim().slice(0, 60);
@@ -400,7 +400,7 @@ app.post('/admin/cars', requireAdmin, (req, res, next) => {
     fs.writeFileSync(path.join(__dirname, 'public', 'cars', image), req.file.buffer);
   }
 
-  db.prepare(`INSERT INTO cars (brand,model,year,price,km,type,transmission,fuel,color,description,image,status,created_at,created_by)
+  await db.prepare(`INSERT INTO cars (brand,model,year,price,km,type,transmission,fuel,color,description,image,status,created_at,created_by)
               VALUES (?,?,?,?,?,?,?,?,?,?,?,'available',?,?)`)
     .run(brand, model, year, priceV, Math.max(Number(f.km) || 0, 0),
       String(f.type || 'سيدان').slice(0, 20), String(f.transmission || 'أوتوماتيك').slice(0, 20),
@@ -410,10 +410,10 @@ app.post('/admin/cars', requireAdmin, (req, res, next) => {
   res.redirect('/admin/cars?m=car_added');
 });
 
-app.post('/admin/cars/:id/delete', requireAdmin, (req, res) => {
-  const car = db.prepare('SELECT * FROM cars WHERE id = ?').get(Number(req.params.id));
+app.post('/admin/cars/:id/delete', requireAdmin, async (req, res) => {
+  const car = await db.prepare('SELECT * FROM cars WHERE id = ?').get(Number(req.params.id));
   if (car) {
-    db.prepare('DELETE FROM cars WHERE id = ?').run(car.id);
+    await db.prepare('DELETE FROM cars WHERE id = ?').run(car.id);
     if (car.image.startsWith('upload-')) {
       const p = path.join(__dirname, 'public', 'cars', car.image);
       if (p.startsWith(path.join(__dirname, 'public', 'cars')) && fs.existsSync(p)) fs.unlinkSync(p);
@@ -422,8 +422,8 @@ app.post('/admin/cars/:id/delete', requireAdmin, (req, res) => {
   res.redirect('/admin/cars?m=car_deleted');
 });
 
-app.get('/admin/requests', requireAdmin, (req, res) => {
-  const requests = db.prepare(`SELECT r.*, u.name AS customer_name, u.email AS customer_email,
+app.get('/admin/requests', requireAdmin, async (req, res) => {
+  const requests = await db.prepare(`SELECT r.*, u.name AS customer_name, u.email AS customer_email,
     (SELECT COUNT(*) FROM messages m WHERE m.request_id = r.id) AS msg_count
     FROM requests r JOIN users u ON u.id = r.user_id ORDER BY r.updated_at DESC`).all();
   res.send(V.layout({
@@ -432,15 +432,15 @@ app.get('/admin/requests', requireAdmin, (req, res) => {
   }));
 });
 
-app.post('/admin/requests/:id/status', requireAdmin, (req, res) => {
+app.post('/admin/requests/:id/status', requireAdmin, async (req, res) => {
   const status = req.body.status === 'closed' ? 'closed' : 'open';
-  db.prepare('UPDATE requests SET status = ?, updated_at = ? WHERE id = ?').run(status, now(), Number(req.params.id));
+  await db.prepare('UPDATE requests SET status = ?, updated_at = ? WHERE id = ?').run(status, now(), Number(req.params.id));
   res.redirect(`/admin/requests/${Number(req.params.id)}?m=${status === 'closed' ? 'closed' : 'opened'}`);
 });
 
 const resetTokens = new Map();
-app.get('/admin/users', requireAdmin, (req, res) => {
-  const users = db.prepare(`SELECT u.*, (SELECT COUNT(*) FROM requests r WHERE r.user_id = u.id) AS req_count
+app.get('/admin/users', requireAdmin, async (req, res) => {
+  const users = await db.prepare(`SELECT u.*, (SELECT COUNT(*) FROM requests r WHERE r.user_id = u.id) AS req_count
                             FROM users u WHERE u.role = 'customer' ORDER BY u.id DESC`).all();
   let temp = null;
   const tok = req.query.r;
@@ -455,43 +455,45 @@ app.get('/admin/users', requireAdmin, (req, res) => {
   }));
 });
 
-app.post('/admin/users/:id/reset', requireAdmin, (req, res) => {
-  const user = db.prepare("SELECT * FROM users WHERE id = ? AND role = 'customer'").get(Number(req.params.id));
+app.post('/admin/users/:id/reset', requireAdmin, async (req, res) => {
+  const user = await db.prepare("SELECT * FROM users WHERE id = ? AND role = 'customer'").get(Number(req.params.id));
   if (!user) return res.redirect('/admin/users');
   const password = randomToken(9).replace(/[^A-Za-z0-9]/g, '').slice(0, 10) + Math.floor(10 + Math.random() * 89);
-  db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(hashPassword(password), user.id);
-  db.prepare('DELETE FROM sessions WHERE user_id = ?').run(user.id);
+  await db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(hashPassword(password), user.id);
+  await db.prepare('DELETE FROM sessions WHERE user_id = ?').run(user.id);
   const tok = randomToken(12);
   resetTokens.set(tok, { email: user.email, password });
-  logLogin({ userId: user.id, email: user.email, kind: 'reset', ok: true, req });
+  await logLogin({ userId: user.id, email: user.email, kind: 'reset', ok: true, req });
   res.redirect('/admin/users?r=' + encodeURIComponent(tok));
 });
 
-app.get('/admin/logins', requireAdmin, (req, res) => {
-  const events = db.prepare('SELECT * FROM login_events ORDER BY id DESC LIMIT 200').all();
+app.get('/admin/logins', requireAdmin, async (req, res) => {
+  const events = await db.prepare('SELECT * FROM login_events ORDER BY id DESC LIMIT 200').all();
   res.send(V.layout({
     title: 'إشعارات الدخول', user: req.user, active: 'admin', wide: true,
     body: V.adminShell({ section: 'logins', user: req.user, csrf: req.csrf, body: V.adminLogins({ events }) })
   }));
 });
 
-app.get('/admin/outbox', requireAdmin, (req, res) => {
-  const mails = db.prepare('SELECT * FROM mail_outbox ORDER BY id DESC LIMIT 50').all();
+app.get('/admin/outbox', requireAdmin, async (req, res) => {
+  const mails = await db.prepare('SELECT * FROM mail_outbox ORDER BY id DESC LIMIT 50').all();
   res.send(V.layout({
     title: 'الإيميلات', user: req.user, active: 'admin', wide: true,
     body: V.adminShell({ section: 'mail', user: req.user, csrf: req.csrf, body: V.adminOutbox({ mails }) })
   }));
 });
 
-app.get('/healthz', (req, res) => res.type('text').send('ok'));
+app.get('/healthz', async (req, res) => res.type('text').send('ok'));
 
 /* ---------- errors ---------- */
-app.use((req, res) => res.status(404).send(V.layout({ title: 'مش موجود', user: req.user, body: V.errorPage({ code: 404, message: 'الصفحة دي مش موجودة.' }) })));
+app.use(async (req, res) => res.status(404).send(V.layout({ title: 'مش موجود', user: req.user, body: V.errorPage({ code: 404, message: 'الصفحة دي مش موجودة.' }) })));
 app.use((err, req, res, next) => {
   console.error('[error]', err && err.message);
   res.status(500).send(V.layout({ title: 'خطأ', user: req.user, body: V.errorPage({ code: 500, message: 'حصل خطأ غير متوقع. جرّب تاني.' }) }));
 });
 
-app.listen(PORT, () => {
-  console.log(`AutoStar running on http://localhost:${PORT}  owner email: ${OWNER_EMAIL}  mail: ${mailEnabled() ? 'smtp' : 'demo-outbox'}`);
-});
+ready.then(() => {
+  app.listen(PORT, () => {
+    console.log(`AutoStar running on http://localhost:${PORT}  owner email: ${OWNER_EMAIL}  mail: ${mailEnabled() ? 'smtp' : 'demo-outbox'}  db: ${process.env.DATABASE_URL ? 'postgres' : 'sqlite'}`);
+  });
+}).catch((e) => { console.error('[db] init failed', e && e.message); process.exit(1); });
