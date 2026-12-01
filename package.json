@@ -1,0 +1,20 @@
+{
+  "name": "autostar-showroom",
+  "version": "1.0.0",
+  "description": "معرض سيارات - موقع كامل بلوجين وأدمن وشات طلبات",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "dependencies": {
+    "express": "^5.3.0",
+    "multer": "^2.5.0",
+    "nodemailer": "^10.6.2"
+  },
+  "engines": {
+    "node": ">=22.5"
+  }
+}
